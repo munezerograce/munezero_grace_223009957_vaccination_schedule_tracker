@@ -326,6 +326,35 @@ def change_appointment(request, child_id, appointment_id):
 
 
 @endpoint("GET")
+def queue(request):
+    today = localdate()
+    filters = {
+        "overdue": Q(given_date__isnull=True, due_date__lt=today),
+        "due": Q(given_date__isnull=True, due_date=today),
+        "upcoming": Q(given_date__isnull=True, due_date__gt=today),
+        "completed": Q(given_date__isnull=False),
+    }
+    status = request.GET.get("status", "")
+    if status and status not in filters:
+        raise APIError("Choose a valid dose status.")
+    page = integer({"page": request.GET.get("page", "1")}, "page", 1, 100000)
+    needle = request.GET.get("q", "").strip()[:100]
+    records = Dose.objects.filter(child__in=scoped(request)).filter(
+        Q(schedule__active=True) | Q(given_date__isnull=False))
+    counts = records.aggregate(**{key: Count("pk", filter=value) for key, value in filters.items()})
+    if status:
+        records = records.filter(filters[status])
+    if needle:
+        records = records.filter(Q(child__name__icontains=needle) | Q(schedule__vaccine__name__icontains=needle))
+    start = (page - 1) * 15
+    rows = list(records.select_related("child", "schedule__vaccine", "worker")
+                .order_by("-due_date" if status == "completed" else "due_date", "pk")[start:start + 16])
+    return JsonResponse({"counts": counts, "next": page + 1 if len(rows) > 15 else None,
+                         "items": [{**dose_json(dose, today), "profile_id": dose.child_id,
+                                    "profile_name": dose.child.name} for dose in rows[:15]]})
+
+
+@endpoint("GET")
 def analytics(request):
     permission(request.worker)
     rows = (Dose.objects.filter(child__in=scoped(request), given_date__isnull=True,

@@ -9,6 +9,7 @@ urlpatterns = [
     path("api/auth/<str:action>", views.auth),
     path("api/me", views.me),
     path("api/profiles", views.profiles),
+    path("api/queue", views.queue),
     path("api/profiles/<int:child_id>", views.detail),
     path("api/profiles/<int:child_id>/doses/<int:dose_id>", views.administer),
     path("api/profiles/<int:child_id>/appointments", views.appointments),

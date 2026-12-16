@@ -155,6 +155,7 @@
   function navigation() {
     return node("nav", { className: "actions dashboard-nav", "aria-label": "Dashboard" },
       button("Profiles", () => run(list), true),
+      button("Vaccination queue", () => run(queue), true),
       button("Add profile", () => profileForm()),
       ...(state.user.worker ? [button("Overdue by sector", () => run(analytics), true),
         button("Vaccine catalog", () => run(catalog), true)] : []));
@@ -181,6 +182,29 @@
     dashboard(node("div", {}, reminder, panel(heading("Profiles"), filters, items,
       group(state.page > 1 ? button("Previous page", () => run(async () => { state.page--; await list(); }), true) : null,
         data.next ? button("Next page", () => run(async () => { state.page = data.next; await list(); }), true) : null))));
+  }
+  async function queue(status = "", search = "", page = 1) {
+    const data = await api("queue?" + new URLSearchParams({ status, q: search, page }));
+    const cards = node("div", { className: "cards queue-stages" }, statuses.map((stage) =>
+      node("button", { type: "button", className: "outline queue-stage",
+        "aria-pressed": String(stage === status), onclick: () => run(() => queue(stage, search)) },
+      badge(stage), node("strong", {}, String(data.counts[stage])))));
+    const filters = form([field("Search by profile or vaccine", "q", "search", search, { required: false })],
+      ({ q }) => queue(status, q), "Search");
+    filters.className = "filters";
+    const items = data.items.length ? node("ul", { className: "timeline" }, data.items.map((dose) =>
+      node("li", {}, node("div", {}, node("strong", {}, dose.profile_name), badge(dose.status),
+        paragraph(dose.vaccine + " · Dose " + dose.number),
+        paragraph(dose.given_date ? "Administered " + dose.given_date : "Due " + dose.due_date)),
+      group(button("View profile", () => run(() => details(dose.profile_id)), true),
+        state.user.worker && dose.status !== "completed"
+          ? button("Record dose", () => doseForm({ id: dose.profile_id }, dose)) : null))))
+      : paragraph("No doses match this view.");
+    dashboard(panel(heading("Vaccination queue"), cards, filters,
+      group(button("All statuses", () => run(() => queue("", search)), true),
+        button("Refresh queue", () => run(() => queue(status, search, page)), true)), items,
+      group(page > 1 ? button("Previous page", () => run(() => queue(status, search, page - 1)), true) : null,
+        data.next ? button("Next page", () => run(() => queue(status, search, data.next)), true) : null)));
   }
   function profileForm(item) {
     const fields = [field("Name", "name", "text", item?.name, { maxlength: 100 }),
@@ -282,7 +306,7 @@
         state.user = await api("me");
       }
       layout();
-      if (path === "/dashboard") await list();
+      if (path === "/dashboard") await (state.user.worker ? queue("due") : list());
       else if (path === "/login" || path === "/register") account(path === "/register");
       else landing();
     } catch (error) {
