@@ -4,12 +4,12 @@ from functools import wraps
 from uuid import UUID
 
 from django.conf import settings
-from django.db import connection, transaction
 from django.db.models import Count, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.utils.timezone import is_naive, localdate, make_aware, now
 
 from .auth import APIError, authenticate, viewer
+from .database import public_id, transaction
 from .models import Appointment, Child, Correction, Dose, Schedule, Vaccine
 
 
@@ -105,7 +105,7 @@ def patient(request, child_id):
 
 
 def profile_json(child):
-    return {"id": child.pk, "name": child.name, "birth_date": child.birth_date,
+    return {"id": public_id(child.pk), "name": child.name, "birth_date": child.birth_date,
             "sector": child.sector, "guardian_id": str(child.guardian_id)}
 
 
@@ -122,7 +122,7 @@ def doses_for(child):
 
 
 def dose_json(dose, today, history=False):
-    result = {"id": dose.pk, "vaccine": dose.schedule.vaccine.name, "number": dose.schedule.number,
+    result = {"id": public_id(dose.pk), "vaccine": dose.schedule.vaccine.name, "number": dose.schedule.number,
               "due_date": dose.due_date, "given_date": dose.given_date, "status": dose_status(dose, today),
               "worker": dose.worker.label if dose.worker else None}
     if history:
@@ -135,22 +135,18 @@ def dose_json(dose, today, history=False):
 
 
 def appointment_json(row):
-    return {"id": row.pk, "starts_at": row.starts_at, "status": row.status, "worker": row.worker.label}
+    return {"id": public_id(row.pk), "starts_at": row.starts_at, "status": row.status, "worker": row.worker.label}
 
 
 def add_schedules(child):
-    Dose.objects.bulk_create(
-        [Dose(child=child, schedule=schedule, due_date=child.birth_date + timedelta(days=schedule.offset_days))
-         for schedule in Schedule.objects.filter(active=True)], ignore_conflicts=True,
-    )
+    for schedule in Schedule.objects.filter(active=True):
+        ensure_dose(child, schedule)
 
 
-def lock_schedule_writes():
-    # SQLite starts IMMEDIATE transactions. On PostgreSQL use a matching
-    # transaction-scoped lock so schedule edits cannot race profile creation.
-    if connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [913013])
+def ensure_dose(child, schedule):
+    Dose.objects.get_or_create(child=child, schedule=schedule, defaults={
+        "due_date": child.birth_date + timedelta(days=schedule.offset_days),
+    })
 
 
 @endpoint("GET", False)
@@ -213,7 +209,6 @@ def profiles(request):
         except (ValueError, AttributeError, TypeError):
             raise APIError("Enter the patient or guardian account ID.")
     with transaction.atomic():
-        lock_schedule_writes()
         child = Child.objects.create(name=name, sector=sector, birth_date=birth, guardian_id=owner)
         if request.worker:
             child.workers.add(request.worker)
@@ -227,8 +222,7 @@ def detail(request, child_id):
     if request.method == "PATCH":
         modified = ["name", "sector"]
         with transaction.atomic():
-            lock_schedule_writes()
-            child = record(scoped(request).filter(pk=child_id).select_for_update(of=("self",)), "Profile not found.")
+            child = patient(request, child_id)
             child.name = text(request.data, "name", "profile name", 100)
             child.sector = text(request.data, "sector", "sector", 80)
             if "birth_date" in request.data:
@@ -245,8 +239,7 @@ def detail(request, child_id):
                         dose.due_date = birth + timedelta(days=dose.schedule.offset_days)
                     Dose.objects.bulk_update(doses, ["due_date"])
             child.save(update_fields=modified)
-    rows = (doses_for(child).select_related("schedule__vaccine", "worker")
-            .prefetch_related("corrections__worker").order_by("due_date", "schedule__number", "id"))
+    rows = doses_for(child).select_related("schedule__vaccine", "worker").order_by("due_date", "schedule__number", "id")
     today = localdate()
     return JsonResponse({"profile": profile_json(child),
                          "doses": [dose_json(row, today, history=bool(request.worker)) for row in rows],
@@ -261,8 +254,7 @@ def administer(request, child_id, dose_id):
     if given > localdate():
         raise APIError("Enter an administration date through today.")
     with transaction.atomic():
-        lock_schedule_writes()
-        child = record(scoped(request).filter(pk=child.pk).select_for_update(of=("self",)), "Profile not found.")
+        child = patient(request, child_id)
         if given < child.birth_date:
             raise APIError("Enter an administration date on or after the birth date.")
         dose = record(doses_for(child).filter(pk=dose_id).select_related("schedule__vaccine", "worker"), "Dose not found.")
@@ -307,7 +299,7 @@ def change_appointment(request, child_id, appointment_id):
     permission(request.worker)
     child = patient(request, child_id)
     with transaction.atomic():
-        row = record(child.appointments.select_for_update().filter(pk=appointment_id), "Appointment not found.")
+        row = record(child.appointments.filter(pk=appointment_id), "Appointment not found.")
         if row.status != Appointment.Status.SCHEDULED:
             raise APIError("Only scheduled appointments can be changed.")
         action = request.data.get("action")
@@ -350,7 +342,7 @@ def queue(request):
     rows = list(records.select_related("child", "schedule__vaccine", "worker")
                 .order_by("-due_date" if status == "completed" else "due_date", "pk")[start:start + 16])
     return JsonResponse({"counts": counts, "next": page + 1 if len(rows) > 15 else None,
-                         "items": [{**dose_json(dose, today), "profile_id": dose.child_id,
+                         "items": [{**dose_json(dose, today), "profile_id": public_id(dose.child_id),
                                     "profile_name": dose.child.name} for dose in rows[:15]]})
 
 
@@ -372,21 +364,18 @@ def catalog(request):
         number = integer(request.data, "number", 1, 30)
         offset = integer(request.data, "offset_days", 0, 36500)
         with transaction.atomic():
-            lock_schedule_writes()
             vaccine, _ = Vaccine.objects.get_or_create(name=label)
             schedule, created = Schedule.objects.get_or_create(vaccine=vaccine, number=number, defaults={"offset_days": offset})
             if not created:
                 raise APIError("This vaccine and dose number already exist.")
-            Dose.objects.bulk_create(
-                (Dose(child=child, schedule=schedule, due_date=child.birth_date + timedelta(days=offset))
-                 for child in Child.objects.only("id", "birth_date").iterator()), ignore_conflicts=True,
-            )
+            for child in Child.objects.only("id", "birth_date").iterator():
+                ensure_dose(child, schedule)
     rows = Schedule.objects.select_related("vaccine").order_by("vaccine__name", "number")
     return JsonResponse({"items": [schedule_json(row) for row in rows]}, status=201 if request.method == "POST" else 200)
 
 
 def schedule_json(row):
-    return {"id": row.pk, "name": row.vaccine.name, "number": row.number, "offset_days": row.offset_days, "active": row.active}
+    return {"id": public_id(row.pk), "name": row.vaccine.name, "number": row.number, "offset_days": row.offset_days, "active": row.active}
 
 
 @endpoint("PATCH")
@@ -397,15 +386,12 @@ def edit_schedule(request, schedule_id):
     if type(active) is not bool:
         raise APIError("Choose whether this schedule is active.")
     with transaction.atomic():
-        lock_schedule_writes()
-        row = record(Schedule.objects.select_for_update().filter(pk=schedule_id), "Schedule not found.")
+        row = record(Schedule.objects.filter(pk=schedule_id), "Schedule not found.")
         row.active, row.offset_days = active, offset
         row.save(update_fields=["active", "offset_days"])
         if active:
-            Dose.objects.bulk_create(
-                (Dose(child=child, schedule=row, due_date=child.birth_date + timedelta(days=offset))
-                 for child in Child.objects.only("id", "birth_date").iterator()), ignore_conflicts=True,
-            )
+            for child in Child.objects.only("id", "birth_date").iterator():
+                ensure_dose(child, row)
         pending = list(Dose.objects.filter(schedule=row, given_date__isnull=True).select_related("child"))
         for dose in pending:
             dose.due_date = dose.child.birth_date + timedelta(days=offset)

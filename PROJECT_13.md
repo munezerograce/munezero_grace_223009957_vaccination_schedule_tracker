@@ -4,9 +4,9 @@ Source: **110 Client-Server Project Topics Implementation Tasks.xlsx**, Topics s
 
 | Assignment requirement | Implemented feature | Verification |
 |---|---|---|
-| Supabase children and doses with keys and required fields | PostgreSQL migrations create `children`, `doses`, schedule and related tables. The vaccine name is normalized through the schedule. `given_date` stays nullable until recorded. | Check Django migrations and confirm the tables and constraints in Supabase. |
+| Supabase children and doses with keys and required fields | MongoDB migrations create `children`, `doses`, schedule and related tables. The vaccine name is normalized through the schedule. `given_date` stays nullable until recorded. | Check Django migrations and confirm the collections and unique indexes in Atlas. |
 | Ten sample rows | The SQLite seed adds ten fictional children, three practice schedules and demo accounts. | Run `seed_demo` and check the profiles list. Seed production only with separately approved fictional records. |
-| Guardian row isolation | Django scopes API lookups to the signed-in guardian or assigned worker. The PostgreSQL migration enables RLS for direct reads. | Django authorization tests and the two-account hosted checks in the README. |
+| Guardian row isolation | Django scopes API lookups to the signed-in guardian or assigned worker. The browser accesses the data through Django. | Django authorization tests and the two-account hosted checks in the README. |
 | GET, POST and PATCH | Profiles support list, create, detail and update. Vaccination completion and correction use PATCH. | Run the profile, dose and catalog API tests. Records are preserved for audit. |
 | Server generates due dates | Each active schedule's offset is applied to the profile birth date. Schedule changes affect pending doses. | Create a profile, inspect the three generated dates and update a schedule. |
 | Prevent duplicate doses, return 400 and 404 | The database enforces one scheduled dose per child and the first administration uses a conditional update. | Repeat the PATCH. The second response is 400 with a clear message. A missing dose yields 404. |
@@ -22,7 +22,7 @@ Source: **110 Client-Server Project Topics Implementation Tasks.xlsx**, Topics s
 
 - The course says **nurse** and **guardian**. The interface uses **health worker** and **patient or guardian**. Access matches the two roles specified in the brief.
 - The sheet does not specify a national schedule, appointment rules, a clinical protocol or how to assign workers. The demo uses fictional schedules. Appointment times are entered in Kigali time. A trusted operator assigns existing profiles. Workers who create a new profile are assigned to that profile.
-- The sheet requests sample rows in Supabase and Next.js deployment. The delivered seed targets local SQLite and the deployment configuration targets a separate production project. Hosted testing requires a separate Supabase project and Render access.
+- The sheet requests sample rows in Supabase and Next.js deployment. The delivered seed targets local SQLite and the deployment configuration targets a separate production project. Hosted testing requires MongoDB Atlas, Supabase Auth and Render access.
 - A complete printable record includes doses, dates and the worker associated with each administered dose. Internal correction reasons stay in the authorized worker's on-screen history.
 
 ## Dose contract and break-it challenge
@@ -37,4 +37,4 @@ Use `PATCH /api/profiles/{profile_id}/doses/{dose_id}` with a health worker bear
 | Guardian attempts to record a dose | 403. |
 | Correction | Use the same PATCH with `action: "correct"`, new `given_date` and `reason`. The original administration worker is retained and the correction gets its own audit entry. |
 
-Send the second PATCH directly after the first. The server rejects it without relying on the browser to hide the button. Hosted RLS and email checks are separate from the local test suite.
+Send the second PATCH directly after the first. The server rejects it without relying on the browser to hide the button. Hosted access isolation and email checks are separate from the local test suite.

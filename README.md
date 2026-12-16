@@ -50,21 +50,26 @@ git push -u origin main
 
 In the existing workspace repository, begin with `git remote add origin`. Use your own GitHub account and authenticate through the Git prompt. Keep environment files, database dumps and SMTP credentials out of Git.
 
-## Create a dedicated Supabase project
+## Configure MongoDB Atlas
+
+1. In Atlas create or choose a cluster for this tracker. Under **Database Access**, create an application user with read/write access to the tracker database.
+2. Under **Network Access**, allow the outbound addresses of your Render service. Under **Connect → Drivers**, copy the Python driver connection URI and replace the password placeholder with the URL-encoded database-user password.
+3. Set the URI in Render as `MONGODB_URI`. Set `MONGODB_DATABASE` to `vaccination_tracker` unless you chose a different name. Django applies the MongoDB migrations at startup. Start with a new database for this version. Existing PostgreSQL records require a separate migration.
+4. Verify the hosted app can register a test profile and reload it after a restart. Confirm that a second account cannot view that profile.
+
+## Configure Supabase for sign-in
 
 1. Create a new project for the tracker. Copy the project URL and publishable key from **Connect** or **Project Settings → API Keys**.
-2. In **Connect**, copy the PostgreSQL **Session pooler** URI. Replace the password placeholder with the database password and percent-encode URI-special characters in the password. This is `DATABASE_URL`. Keep it server-side.
-3. In **Authentication → Providers → Email**, enable email/password and **Confirm email**. In **URL Configuration**, set the Site URL to the Render URL once assigned. Use the final HTTPS origin without a trailing slash.
-4. Under **Authentication → Emails**, configure **Custom SMTP** with your mail provider's verified sender address, hostname, port and SMTP credentials. Complete the sender domain validation required by that provider. Keep those credentials in the Supabase dashboard.
-5. In **Authentication → Emails → Templates → Confirm sign up**, set the subject to `Confirm your Tracker account` and include `<p>Your confirmation code is <strong>{{ .Token }}</strong>.</p>`. Keep the template and sender name free of patient or vaccination information. The app confirms accounts using the one-time code.
-6. Django migrations configure RLS for this Supabase project. Direct browser reads through Supabase are limited to the signed-in guardian's own profile and dose rows. Django validates the bearer token with Supabase and enforces all API permissions. The database connection must use a trusted owner connection so Django can run migrations and serve both roles.
+2. In **Authentication → Providers → Email**, enable email/password and **Confirm email**. In **URL Configuration**, set the Site URL to the Render URL once assigned. Use the final HTTPS origin without a trailing slash.
+3. Under **Authentication → Emails**, configure **Custom SMTP** with your mail provider's verified sender address, hostname, port and SMTP credentials. Complete the sender domain validation required by that provider. Keep those credentials in the Supabase dashboard.
+4. In **Authentication → Emails → Templates → Confirm sign up**, set the subject to `Confirm your Tracker account` and include `<p>Your confirmation code is <strong>{{ .Token }}</strong>.</p>`. Keep the template and sender name free of patient or vaccination information. The app confirms accounts using the one-time code.
 
 ## Deploy the separate Render service
 
 1. Open **Render → New → Blueprint**. Connect the new GitHub repository, choose `main`, and use the root `render.yaml`. This creates a separate Docker web service that builds Next.js, runs Django migrations and starts Gunicorn.
-2. In the setup form or service **Environment** page, set `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Render generates `DJANGO_SECRET_KEY`. Leave `TRACKER_DEMO` unset. The service uses Render's generated hostname and HTTPS URL. If adding a custom domain, set `DJANGO_ALLOWED_HOSTS` and `TRACKER_ORIGIN` to include the custom hostname and exact HTTPS origin respectively, then update Supabase's Site URL.
+2. In the setup form or service **Environment** page, set `MONGODB_URI`, `MONGODB_DATABASE`, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. Render generates `DJANGO_SECRET_KEY`. Leave `TRACKER_DEMO` unset. The service uses Render's generated hostname and HTTPS URL. If adding a custom domain, set `DJANGO_ALLOWED_HOSTS` and `TRACKER_ORIGIN` to include the custom hostname and exact HTTPS origin respectively, then update Supabase's Site URL.
 3. Deploy and open the service URL. Check `/api/config` reports `{"demo":false}` and check the landing page, registration and sign-in. Avoid enabling request-body logging or sending request headers to logging providers.
-4. In a secure PowerShell terminal, set the same production database and Django settings using environment variables. Ensure `TRACKER_DEMO` is unset. Use this terminal for the trusted operator commands below. Run `manage.py showmigrations tracker` to check both migrations applied.
+4. In a secure PowerShell terminal, set the same production database and Django settings using environment variables. Ensure `TRACKER_DEMO` is unset. Use this terminal for the trusted operator commands below. Run `manage.py showmigrations tracker` to check that the MongoDB migration applied.
 
 ## Administer health worker access
 
@@ -76,7 +81,7 @@ In the existing workspace repository, begin with `git remote add origin`. Use yo
 ## Verify live email and permissions
 
 - Register with a fresh email address you control that is outside the Supabase project team. Confirm that early sign-in tells you to verify your email. Use **Resend code** after the configured cooldown and check the inbox and spam folder. Enter the newest code. Sign in and verify the patient or guardian dashboard opens.
-- Repeat with a second account. Create a fictional profile on the first account and verify the second cannot fetch its details, including through Supabase using the second account's bearer token. Verify the same isolation between two health workers with different assignments.
+- Repeat with a second account. Create a fictional profile on the first account and verify the second cannot fetch its details, including by calling the Django API with the second account's bearer token. Verify the same isolation between two health workers with different assignments.
 - Test appointments separately from doses. After recording a dose, repeat the direct API request and verify the second call returns 400. Open the record's print preview on desktop and a phone-sized viewport.
 
 See [PROJECT_13.md](PROJECT_13.md) for the requirement mapping, endpoint contract and classroom checks.

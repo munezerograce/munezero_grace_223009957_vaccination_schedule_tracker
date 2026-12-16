@@ -1,8 +1,9 @@
 from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.core.exceptions import ValidationError
 
+from tracker.database import transaction
 from tracker.models import Child, Worker
 
 
@@ -13,7 +14,7 @@ class Command(BaseCommand):
         parser.add_argument("action", choices=("grant", "assign", "unassign"))
         parser.add_argument("user_id", type=UUID)
         parser.add_argument("--label")
-        parser.add_argument("--profile", type=int)
+        parser.add_argument("--profile")
         parser.add_argument("--catalog", action="store_true")
 
     @transaction.atomic
@@ -28,7 +29,10 @@ class Command(BaseCommand):
             self.stdout.write("Worker role saved.")
             return
         worker = Worker.objects.filter(pk=uid).first()
-        child = Child.objects.filter(pk=options["profile"]).first()
+        try:
+            child = Child.objects.filter(pk=options["profile"]).first()
+        except (ValidationError, ValueError):
+            raise CommandError("Enter a valid profile ID.") from None
         if not worker or not child:
             raise CommandError("Worker or profile not found.")
         if action == "assign":

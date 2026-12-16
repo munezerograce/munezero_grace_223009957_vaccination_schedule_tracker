@@ -14,6 +14,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY manage.py ./
 COPY tracker/ ./tracker/
 COPY web/ ./web/
-COPY supabase/ ./supabase/
 COPY --from=frontend /app/frontend/out ./frontend/out
 CMD ["sh", "-c", "python manage.py migrate && gunicorn tracker.wsgi:application --bind 0.0.0.0:${PORT:-8000} --access-logfile /dev/null"]
