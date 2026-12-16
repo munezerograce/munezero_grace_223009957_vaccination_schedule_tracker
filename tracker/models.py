@@ -7,12 +7,20 @@ class DemoAccount(models.Model):
     password = models.CharField(max_length=128)
     confirmed = models.BooleanField(default=False)
     confirmation = models.CharField(max_length=128, blank=True)
+    mail_at = models.DateTimeField(null=True, blank=True)
+    reset_digest = models.CharField(max_length=64, blank=True)
+    reset_expires = models.DateTimeField(null=True, blank=True)
+    session_version = models.PositiveIntegerField(default=0)
+    administrator = models.BooleanField(default=False)
+    provider_requested = models.BooleanField(default=False)
+    email_reminders = models.BooleanField(default=False)
 
 
 class Worker(models.Model):
     user_id = models.UUIDField(primary_key=True)
     label = models.CharField(max_length=100)
     manage_catalog = models.BooleanField(default=False)
+    active = models.BooleanField(default=True)
 
 
 class Child(models.Model):
@@ -35,6 +43,8 @@ class Schedule(models.Model):
     number = models.PositiveSmallIntegerField()
     offset_days = models.PositiveIntegerField()
     active = models.BooleanField(default=True)
+    source = models.CharField(max_length=250, blank=True)
+    version = models.CharField(max_length=80, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["vaccine", "number"], name="unique_schedule_dose")]
@@ -50,6 +60,7 @@ class Dose(models.Model):
     class Meta:
         db_table = "doses"
         constraints = [models.UniqueConstraint(fields=["child", "schedule"], name="unique_patient_dose")]
+        indexes = [models.Index(fields=["child", "due_date"], name="dose_patient_planned")]
 
 
 class Correction(models.Model):
@@ -70,4 +81,11 @@ class Appointment(models.Model):
     child = models.ForeignKey(Child, on_delete=models.PROTECT, related_name="appointments")
     worker = models.ForeignKey(Worker, on_delete=models.PROTECT)
     starts_at = models.DateTimeField()
+    clinic = models.CharField(max_length=120, blank=True)
+    rescheduled = models.BooleanField(default=False)
+    dose = models.ForeignKey(Dose, on_delete=models.PROTECT, null=True, blank=True)
+    reminder_sent = models.BooleanField(default=False)
     status = models.CharField(max_length=12, choices=Status, default=Status.SCHEDULED)
+
+    class Meta:
+        indexes = [models.Index(fields=["child", "status", "starts_at"], name="visit_patient_status_time")]

@@ -4,6 +4,9 @@
   if (!app || app.dataset.ready) return;
   app.dataset.ready = "true";
   const statuses = ["upcoming", "due", "overdue", "completed"];
+  const statusLabels = { upcoming: "Scheduled", due: "Due Soon", overdue: "Overdue",
+    completed: "Completed", rescheduled: "Rescheduled", scheduled: "Scheduled",
+    attended: "Attended", cancelled: "Cancelled" };
   const state = { token: sessionStorage.getItem("tracker-session") || "", user: null, demo: false,
     page: 1, q: "", filter: "", busy: false };
   let main;
@@ -30,7 +33,7 @@
     node("button", { type: "button", className: outline ? "outline" : "", onclick: action }, label);
   const group = (...children) => node("div", { className: "actions" }, ...children);
   const panel = (...children) => node("section", { className: "panel" }, ...children);
-  const badge = (value) => node("span", { className: "badge " + value }, value);
+  const badge = (value) => node("span", { className: "badge " + value }, statusLabels[value] || value);
   const field = (label, name, type = "text", value = "", extra = {}) =>
     node("label", {}, label, node("input", { name, type, value, required: true, ...extra }));
   function select(label, name, options, selected) {
@@ -96,7 +99,7 @@
     app.replaceChildren(link("Skip to content", "#content", "skip"),
       node("header", {}, node("div", { className: "bar" }, brand, node("nav", { "aria-label": "Account" }, nav))),
       banner, node("div", { className: "workspace" }, feedback, main),
-      node("footer", {}, "Project 13 · Vaccination Schedule Tracker"));
+      node("footer", {}, "Developed by MUNEZERO GRACE | Reg. No. 223009957"));
   }
   function landing() {
     display(node("div", {},
@@ -143,29 +146,148 @@
         else signedIn(result.access_token);
       }, register ? "Register" : "Sign in"),
       group(link(register ? "Already registered? Sign in" : "Create an account", register ? "/login" : "/register"),
+        register ? null : link("Forgot password?", "/forgot-password"),
         button("Confirm or resend email code", () => confirmation(email, {}), true)));
     if (!register && state.demo) section.append(node("aside", { className: "demo-box" }, heading("Demo accounts", 2),
       paragraph("Password for both: Classroom13!"),
-      group(...[["Guardian", "guardian@demo.example"], ["Health worker", "worker@demo.example"]].map(([label, address]) =>
+      group(...[["Guardian", "guardian@demo.example"], ["Health worker", "worker@demo.example"],
+        ["Administrator", "admin@demo.example"]].map(([label, address]) =>
         button(label, () => run(async () => signedIn((await api("auth/login", "POST",
           { email: address, password: "Classroom13!" })).access_token)), true)))));
     section.classList.add("account");
     display(section);
   }
+  function passwordPage(reset) {
+    const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+    const fields = reset
+      ? [field("New password", "password", "password", "", { minlength: 8, maxlength: 72, autocomplete: "new-password" })]
+      : [field("Account email", "email", "email", "", { autocomplete: "email" })];
+    const section = panel(heading(reset ? "Set a new password" : "Reset your password", 1),
+      form(fields, async (data) => {
+        if (reset) data.token = token;
+        const result = await api("auth/" + (reset ? "reset" : "forgot"), "POST", data);
+        note(result.message);
+        if (result.demo_reset_path) section.append(link("Open demo reset link", result.demo_reset_path));
+        if (reset) history.replaceState(null, "", "/reset-password");
+      }, reset ? "Change password" : "Send reset link"), link("Back to sign in", "/login"));
+    section.classList.add("account");
+    display(section);
+  }
   function navigation() {
     return node("nav", { className: "actions dashboard-nav", "aria-label": "Dashboard" },
+      button("Calendar", () => run(calendar), true),
       button("Profiles", () => run(list), true),
       button("Vaccination queue", () => run(queue), true),
       button("Add profile", () => profileForm()),
+      button("Account settings", () => accountSettings(), true),
+      state.user.administrator ? button("Provider access", () => run(providers), true) : null,
       ...(state.user.worker ? [button("Overdue by sector", () => run(analytics), true),
         button("Vaccine catalog", () => run(catalog), true)] : []));
   }
   function dashboard(content) {
     display(node("div", {}, node("div", { className: "dashboard-title" },
-      heading(state.user.worker ? "Health worker dashboard" : "Patient and guardian dashboard", 1),
+      heading(state.user.administrator ? "Administrator dashboard" : state.user.worker ? "Provider dashboard" : "Patient and guardian dashboard", 1),
       state.user.worker ? null : node("details", {}, node("summary", {}, "My account ID"),
         paragraph("Share this ID with your health worker when they register a profile."), node("code", {}, state.user.id))),
     navigation(), content));
+  }
+  function accountSettings() {
+    dashboard(panel(heading("Account settings"),
+      form([select("Email reminders", "enabled", [["yes", "Enabled"], ["no", "Disabled"]],
+        state.user.email_reminders ? "yes" : "no")], async ({ enabled }) => {
+        state.user = await api("me", "PATCH", { email_reminders: enabled === "yes" });
+        accountSettings(); note("Email preference saved.");
+      }, "Save preference"),
+      state.user.worker || state.user.administrator ? null : state.user.provider_requested
+        ? paragraph("Provider access has been requested.") : button("Request provider access", () => run(async () => {
+          state.user = await api("me", "PATCH", { request_provider: true }); accountSettings();
+        }), true)));
+  }
+  async function providers() {
+    const { items } = await api("providers");
+    dashboard(panel(heading("Provider access"), items.length ? items.map((item) => {
+      async function change(action, values = {}) {
+        await api("providers", "PATCH", { user_id: item.id, action, ...values });
+        await providers();
+        note("Provider access updated.");
+      }
+      return panel(heading(item.email, 3), paragraph(item.approved ? "Approved provider" : "Awaiting approval"),
+        item.approved ? group(button("Revoke access", () => run(() => change("revoke")), true)) :
+          form([field("Provider name", "label"), select("Catalog access", "catalog",
+            [["no", "Provider only"], ["yes", "Can manage schedules"]], "no")],
+          ({ label, catalog }) => change("approve", { label, catalog: catalog === "yes" }), "Approve"),
+        item.approved ? form([field("Patient profile ID", "profile_id"),
+          select("Assignment", "action", [["assign", "Assign"], ["unassign", "Remove assignment"]], "assign")],
+          ({ action, profile_id }) => change(action, { profile_id }), "Save assignment") : null);
+    }) : paragraph("No provider requests.")));
+  }
+  const dateKey = (date) => date.toISOString().slice(0, 10);
+  async function calendar(month = new Date(), filters = {}, listMode = false, page = 1) {
+    const year = month.getUTCFullYear();
+    const index = month.getUTCMonth();
+    const first = new Date(Date.UTC(year, index, 1));
+    const last = new Date(Date.UTC(year, index + 1, 0));
+    const query = new URLSearchParams({ from: dateKey(first), to: dateKey(last), page, ...filters });
+    const [data, upcoming] = await Promise.all([
+      api("queue?" + query), api("queue?upcoming=1&status=overdue"),
+    ]);
+    if (!listMode) {
+      let next = data.next;
+      while (next) {
+        query.set("page", next);
+        const more = await api("queue?" + query);
+        data.items.push(...more.items);
+        next = more.next;
+      }
+    }
+    const doseItems = data.items.map((dose) => ({
+      date: dose.due_date, label: dose.profile_name + " · " + dose.vaccine + " #" + dose.number,
+      status: dose.status, id: dose.profile_id,
+    }));
+    const visits = data.appointments.filter((visit) => !filters.q ||
+      (visit.vaccine || "").toLowerCase().includes(filters.q.toLowerCase())).map((visit) => ({
+        date: dateKey(new Date(new Date(visit.starts_at).getTime() + 7200000)),
+        label: visit.profile_name + " · " + (visit.vaccine ? visit.vaccine + " #" + visit.number : "Appointment") +
+          (visit.clinic ? " · " + visit.clinic : ""), status: visit.status, id: visit.profile_id,
+      }));
+    const entries = [...doseItems, ...(!filters.status || filters.status === "rescheduled" ? visits : [])]
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const open = (item) => run(() => details(item.id));
+    const controls = form([field("Profile ID", "profile", "text", filters.profile || "", { required: false }),
+      field("Vaccine or patient name", "q", "search", filters.q || "", { required: false }),
+      select("Status", "status", [["", "All"], ...[...statuses, "rescheduled"].map((key) => [key, statusLabels[key]])], filters.status || ""),
+      field("From", "from", "date", filters.from || dateKey(first)),
+      field("To", "to", "date", filters.to || dateKey(last))],
+    (values) => calendar(month, values, listMode || values.from < dateKey(first) || values.to > dateKey(last)), "Apply filters");
+    controls.className = "filters";
+    const weekday = (first.getUTCDay() + 6) % 7;
+    const days = Array.from({ length: last.getUTCDate() }, (_, i) => {
+      const key = dateKey(new Date(Date.UTC(year, index, i + 1)));
+      return node("div", { className: "calendar-day" }, node("time", { datetime: key }, String(i + 1)),
+        entries.filter((entry) => entry.date === key).map((entry) =>
+          button(entry.label + " · " + (statusLabels[entry.status] || entry.status), () => open(entry), true)));
+    });
+    const content = listMode ? (entries.length ? node("ul", { className: "timeline" }, entries.map((entry) =>
+      node("li", {}, button(entry.label, () => open(entry), true), paragraph(entry.date), badge(entry.status)))) :
+      paragraph("No entries match these filters.")) :
+      node("div", { className: "calendar-grid" }, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) =>
+        node("strong", { className: "weekday" }, day)),
+      Array.from({ length: weekday }, () => node("div", { className: "calendar-filler", "aria-hidden": "true" })), days);
+    dashboard(panel(heading(first.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })),
+      node("div", { className: "cards" },
+        panel(heading("Upcoming appointments"),
+          upcoming.appointments.length ? upcoming.appointments.slice(0, 3).map((visit) =>
+            node("p", {}, button(visit.profile_name + " · " + fmt.format(new Date(visit.starts_at)),
+              () => run(() => details(visit.profile_id)), true))) : paragraph("No upcoming appointments.")),
+        panel(heading("Overdue entries"), paragraph(String(upcoming.counts.overdue)),
+          button("View overdue doses", () => run(() => queue("overdue")), true)),
+        panel(heading("Vaccination history"), button("View completed doses", () => run(() => queue("completed")), true))),
+      group(button("Previous month", () => run(() => calendar(new Date(Date.UTC(year, index - 1, 1)), {}, listMode)), true),
+        button("Next month", () => run(() => calendar(new Date(Date.UTC(year, index + 1, 1)), {}, listMode)), true),
+        button(listMode ? "Calendar view" : "List view", () => run(() => calendar(month, filters, !listMode)), true)),
+      controls, content,
+      listMode ? group(page > 1 ? button("Previous page", () => run(() => calendar(month, filters, true, page - 1)), true) : null,
+        data.next ? button("Next page", () => run(() => calendar(month, filters, true, data.next)), true) : null) : null));
   }
   async function list() {
     const query = new URLSearchParams({ page: state.page, q: state.q, status: state.filter });
@@ -229,10 +351,14 @@
       note(correcting ? "Correction saved to the audit history." : "Dose recorded.");
     }, correcting ? "Save correction" : "Record dose")));
   }
-  function appointmentForm(profile, appointment) {
+  function appointmentForm(profile, appointment, doses = []) {
     const start = appointment ? new Date(new Date(appointment.starts_at).getTime() + 7200000).toISOString().slice(0, 16) : "";
     dashboard(panel(heading(appointment ? "Reschedule appointment" : "Schedule appointment"),
-      form([field("Date and time (Kigali)", "starts_at", "datetime-local", start)], async (data) => {
+      form([field("Date and time (Kigali)", "starts_at", "datetime-local", start),
+        appointment ? null : field("Clinic", "clinic", "text", "", { required: false, maxlength: 120 }),
+        appointment ? null : select("Vaccine dose", "dose_id", [["", "General appointment"],
+          ...doses.filter((dose) => dose.status !== "completed").map((dose) =>
+            [String(dose.id), dose.vaccine + " · Dose " + dose.number])], "")], async (data) => {
         const suffix = appointment ? "/" + appointment.id : "";
         if (appointment) data.action = "reschedule";
         await api("profiles/" + profile.id + "/appointments" + suffix, appointment ? "PATCH" : "POST", data);
@@ -247,7 +373,8 @@
       await details(id);
       note("Appointment updated.");
     }
-    const header = panel(heading(profile.name), paragraph("Birth date " + profile.birth_date + " · " + profile.sector),
+    const header = panel(heading(profile.name), paragraph("Profile ID " + profile.id),
+      paragraph("Birth date " + profile.birth_date + " · " + profile.sector),
       group(button("Edit profile", () => profileForm(profile), true), button("Print vaccination record", () => window.print(), true)));
     const rows = doses.length ? node("ol", { className: "timeline" }, doses.map((dose) =>
       node("li", {}, node("div", {}, node("strong", {}, dose.vaccine + " · Dose " + dose.number), badge(dose.status),
@@ -257,11 +384,16 @@
       state.user.worker ? button(dose.status === "completed" ? "Correct date" : "Record dose", () => doseForm(profile, dose), true) : null)))
       : paragraph("No scheduled doses.");
     const visits = panel(heading("Appointments"),
-      state.user.worker ? button("Schedule appointment", () => appointmentForm(profile)) : null,
+      state.user.worker ? button("Schedule appointment", () => appointmentForm(profile, null, doses)) : null,
       appointments.length ? node("ul", { className: "timeline" }, appointments.map((item) =>
         node("li", {}, node("div", {}, node("strong", {}, fmt.format(new Date(item.starts_at))), badge(item.status),
-          paragraph(item.worker)), state.user.worker && item.status === "scheduled" ?
+          paragraph([item.vaccine && item.vaccine + " · Dose " + item.number, item.clinic, item.worker].filter(Boolean).join(" · "))),
+          state.user.worker && ["scheduled", "rescheduled"].includes(item.status) ?
           group(button("Reschedule", () => appointmentForm(profile, item), true),
+            button("Send reminder", () => run(async () => {
+              const result = await api("profiles/" + id + "/appointments/" + item.id + "/remind", "POST", {});
+              note(result.message);
+            }), true),
             button("Mark attended", () => run(() => change(item, "attended")), true),
             button("Cancel", () => run(() => change(item, "cancelled")), true)) : null))) : paragraph("No appointments yet."));
     visits.classList.add("no-print");
@@ -280,6 +412,8 @@
       [field("Vaccine name", "name", "text", "", { maxlength: 100 }),
         field("Dose number", "number", "number", "", { min: 1, max: 30 }),
         field("Days after birth", "offset_days", "number", "", { min: 0, max: 36500 })];
+    fields.push(field("Official source (optional)", "source", "text", schedule?.source || "", { required: false, maxlength: 250 }),
+      field("Source version (optional)", "version", "text", schedule?.version || "", { required: false, maxlength: 80 }));
     dashboard(panel(heading(schedule ? "Edit schedule" : "Add vaccine and dose schedule"), form(fields, async (data) => {
       if (schedule) data.active = data.active === "yes";
       await api("catalog" + (schedule ? "/" + schedule.id : ""), schedule ? "PATCH" : "POST", data);
@@ -293,7 +427,8 @@
       state.user.catalog_admin ? button("Add schedule", () => scheduleForm()) : null,
       data.items.length ? node("ul", { className: "timeline" }, data.items.map((row) =>
         node("li", {}, node("div", {}, node("strong", {}, row.name + " · Dose " + row.number),
-          badge(row.active ? "active" : "archived"), paragraph(String(row.offset_days) + " days after birth")),
+          badge(row.active ? "active" : "archived"), paragraph(String(row.offset_days) + " days after birth"),
+          row.source ? paragraph(row.source + " · " + row.version) : null),
         state.user.catalog_admin ? button("Edit schedule", () => scheduleForm(row), true) : null))) : paragraph("No configured schedules.")));
   }
   async function start() {
@@ -306,8 +441,9 @@
         state.user = await api("me");
       }
       layout();
-      if (path === "/dashboard") await (state.user.worker ? queue("due") : list());
+      if (path === "/dashboard") await (state.user.administrator ? providers() : calendar());
       else if (path === "/login" || path === "/register") account(path === "/register");
+      else if (path === "/forgot-password" || path === "/reset-password") passwordPage(path === "/reset-password");
       else landing();
     } catch (error) {
       if (error.status === 401) {

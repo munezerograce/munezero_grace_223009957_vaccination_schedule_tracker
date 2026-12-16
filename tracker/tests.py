@@ -1,5 +1,4 @@
 from datetime import date, timedelta
-from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 from django.utils.timezone import localdate, now
@@ -145,23 +144,42 @@ class TrackerTests(TestCase):
         self.assertEqual({row["sector"] for row in self.client.get("/api/analytics/overdue").json()["items"]},
                          {"Demo North", "Demo South"})
 
-    @override_settings(DEMO=False, SECURE_SSL_REDIRECT=False)
-    @patch("tracker.auth.provider")
-    def test_production_adapter_signup_resend_confirm_login_and_role(self, provider):
-        payload = {"email": "fresh@demo.example", "password": "ValidExample13!"}
-        provider.return_value = {}
-        self.write("/api/auth/signup", payload)
-        provider.assert_called_with("signup", payload)
-        self.write("/api/auth/resend", {"email": payload["email"]})
-        provider.assert_called_with("resend", {"email": payload["email"], "type": "signup"})
-        self.write("/api/auth/confirm", {"email": payload["email"], "code": "123456"})
-        provider.assert_called_with("verify", {"email": payload["email"], "token": "123456", "type": "email"})
-        provider.return_value = {"access_token": "mock-session"}
-        login = self.write("/api/auth/login", payload)
-        self.assertEqual(login.json()["access_token"], "mock-session")
-        provider.return_value = {"id": DEMO_GUARDIAN, "email_confirmed_at": "confirmed", "app_metadata": {"role": "worker"}}
-        self.client.defaults["HTTP_AUTHORIZATION"] = "Bearer mock-session"
-        self.assertFalse(self.client.get("/api/me").json()["worker"])
+    def test_password_reset_is_single_use_and_revokes_sessions(self):
+        self.login("guardian")
+        email = "guardian@demo.example"
+        result = self.write("/api/auth/forgot", {"email": email})
+        token = result.json()["demo_reset_path"].split("=")[1]
+        data = {"token": token, "password": "NewClassroom13!"}
+        self.assertEqual(self.write("/api/auth/reset", data).status_code, 200)
+        self.assertEqual(self.write("/api/auth/reset", data).status_code, 400)
+        self.assertEqual(self.client.get("/api/me").status_code, 401)
+        self.assertEqual(self.write("/api/auth/login", {"email": email, "password": data["password"]}).status_code, 200)
+
+    def test_provider_approval_requires_administrator(self):
+        self.login("guardian")
+        self.assertEqual(self.write("/api/me", {"request_provider": True}, "patch").status_code, 200)
+        self.assertEqual(self.client.get("/api/providers").status_code, 403)
+        result = self.write("/api/auth/login", {"email": "admin@demo.example", "password": "Classroom13!"})
+        self.client.defaults["HTTP_AUTHORIZATION"] = "Bearer " + result.json()["access_token"]
+        user = next(item for item in self.client.get("/api/providers").json()["items"]
+                    if item["email"] == "guardian@demo.example")
+        approval = self.write("/api/providers", {"user_id": user["id"], "action": "approve", "label": "Test provider"}, "patch")
+        self.assertEqual(approval.status_code, 200)
+        self.login("guardian")
+        self.assertTrue(self.client.get("/api/me").json()["worker"])
+        self.assertEqual(self.client.get("/api/profiles").json()["items"], [])
+
+    def test_appointment_and_dose_persist_with_calendar_scope(self):
+        self.login("worker")
+        dose = self.pending_dose()
+        payload = {"starts_at": (now() + timedelta(days=3)).isoformat(), "clinic": "Demo clinic", "dose_id": dose.pk}
+        result = self.write(self.detail() + "/appointments", payload)
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["number"], dose.schedule.number)
+        self.login("guardian")
+        result = self.client.get("/api/queue", {"profile": self.child.pk}).json()
+        self.assertTrue(any(item["clinic"] == "Demo clinic" for item in result["appointments"]))
+        self.assertEqual(self.client.get("/api/queue", {"profile": self.unassigned.pk}).status_code, 404)
 
     def test_shell_and_print_assets(self):
         for route in ("/", "/login", "/register", "/dashboard"):

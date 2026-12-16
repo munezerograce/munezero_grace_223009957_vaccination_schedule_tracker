@@ -5,7 +5,7 @@ set TRACKER_DEMO=1
 if not exist ".venv\Scripts\python.exe" (
   py -3 -m venv .venv
   if errorlevel 1 goto failed
-  ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+  ".venv\Scripts\python.exe" -m pip install "Django>=5.2,<5.3"
   if errorlevel 1 goto failed
 )
 ".venv\Scripts\python.exe" manage.py migrate

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: vaccination-schedule-tracker
+    name: munezero-grace-223009957-vaccination-api
     runtime: docker
     plan: free
     healthCheckPath: /api/config
@@ -10,8 +10,14 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DATABASE
-        value: vaccination_tracker
-      - key: SUPABASE_URL
+        value: vaccination_schedule_tracker
+      - key: TRACKER_ORIGIN
         sync: false
-      - key: SUPABASE_PUBLISHABLE_KEY
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
         sync: false

@@ -1,19 +1,23 @@
-import json
 import secrets
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from datetime import timedelta
+from hashlib import sha256
+from smtplib import SMTPException
 from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core import signing
 from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
 from django.core.validators import validate_email
+from django.db.models import F, Q
+from django.utils.timezone import now
 
 from .models import DemoAccount, Worker
 
 DEMO_GUARDIAN = "00000000-0000-4000-8000-000000000013"
 DEMO_WORKER = "00000000-0000-4000-8000-000000000014"
+DEMO_ADMIN = "00000000-0000-4000-8000-000000000015"
 
 
 class APIError(Exception):
@@ -22,53 +26,35 @@ class APIError(Exception):
         self.status = status
 
 
-def provider(path, data=None, token=None):
-    if not settings.SUPABASE_URL.startswith("https://") or not settings.SUPABASE_KEY:
-        raise APIError("Account service is unavailable.", 503)
-    headers = {"apikey": settings.SUPABASE_KEY, "Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    request = Request(settings.SUPABASE_URL + "/auth/v1/" + path, json.dumps(data).encode() if data is not None else None, headers)
+def send_notice(email, subject, message):
+    if not settings.DEMO and not settings.EMAIL_HOST:
+        raise APIError("Email delivery is unavailable.", 503)
     try:
-        with urlopen(request, timeout=8) as response:
-            raw = response.read()
-            return json.loads(raw) if raw else {}
-    except HTTPError as exc:
-        try:
-            code = json.load(exc).get("error_code")
-        except (ValueError, AttributeError):
-            code = None
-        if exc.code == 429:
-            raise APIError("Too many attempts. Try again later.", 429)
-        if exc.code >= 500:
-            raise APIError("Account service is unavailable. Try again later.", 503)
-        if path == "user":
-            raise APIError("Your session has expired. Sign in again.", 401)
-        if code == "email_not_confirmed":
-            raise APIError("Confirm your email before signing in.")
-        messages = {"verify": "The code is invalid or expired. Request a new code.",
-                    "signup": "Could not create the account. Check the email and password.",
-                    "resend": "Could not resend the code. Check the email and try again."}
-        raise APIError(messages.get(path, "The email or password is incorrect."))
-    except (URLError, TimeoutError):
-        raise APIError("Account service is unavailable. Try again later.", 503)
+        send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email])
+    except (OSError, SMTPException):
+        raise APIError("Email delivery is unavailable.", 503) from None
 
 
 def viewer(request):
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise APIError("Sign in to continue.", 401)
-    if settings.DEMO:
-        try:
-            uid = signing.loads(token, salt="tracker-demo-session", max_age=8 * 3600)
-        except signing.BadSignature:
-            raise APIError("Your session has expired. Sign in again.", 401)
-    else:
-        user = provider("user", token=token)
-        uid = user.get("id")
-        if not uid or not user.get("email_confirmed_at"):
-            raise APIError("Sign in with a confirmed account.", 401)
-    return uid, Worker.objects.filter(pk=uid).first()
+    try:
+        uid, version = signing.loads(token, salt="tracker-session", max_age=8 * 3600)
+    except (signing.BadSignature, ValueError, TypeError):
+        raise APIError("Your session has expired. Sign in again.", 401) from None
+    account = DemoAccount.objects.filter(uuid=uid, confirmed=True, session_version=version).first()
+    if account is None:
+        raise APIError("Your session has expired. Sign in again.", 401)
+    request.account = account
+    return uid, Worker.objects.filter(pk=uid, active=True).first()
+
+
+def password_value(data):
+    password = data.get("password", "")
+    if not isinstance(password, str) or not 8 <= len(password) <= 72:
+        raise APIError("Enter a password with 8 to 72 characters.")
+    return password
 
 
 def credentials(data, needs_password):
@@ -79,62 +65,80 @@ def credentials(data, needs_password):
     try:
         validate_email(email)
     except ValidationError:
-        raise APIError("Enter a valid email address.")
-    password = data.get("password", "")
-    if needs_password and (not isinstance(password, str) or not 8 <= len(password) <= 72):
-        raise APIError("Enter a password with 8 to 72 characters.")
-    return email, password
+        raise APIError("Enter a valid email address.") from None
+    return email, password_value(data) if needs_password else ""
 
 
-def demo_auth(action, email, password, data):
+def password_reset(data):
+    token = data.get("token", "")
+    if not isinstance(token, str) or len(token) != 43:
+        raise APIError("This reset link is invalid or expired.")
+    digest = sha256(token.encode()).hexdigest()
+    updated = DemoAccount.objects.filter(reset_digest=digest, reset_expires__gt=now()).update(
+        password=make_password(password_value(data)), reset_digest="", reset_expires=None,
+        session_version=F("session_version") + 1,
+    )
+    if not updated:
+        raise APIError("This reset link is invalid or expired.")
+    return {"message": "Password changed. Sign in with your new password."}
+
+
+def authenticate(action, data):
+    if action == "reset":
+        return password_reset(data)
+    email, password = credentials(data, action in ("signup", "login"))
     if action == "signup":
         account, _ = DemoAccount.objects.get_or_create(
             email=email, defaults={"uuid": uuid4(), "password": make_password(password)})
     else:
         account = DemoAccount.objects.filter(email=email).first()
     if action == "login":
+        if not account:
+            make_password(password)
         if not account or not check_password(password, account.password):
             raise APIError("The email or password is incorrect.")
         if not account.confirmed:
             raise APIError("Confirm your email before signing in.")
-        return {"access_token": signing.dumps(str(account.uuid), salt="tracker-demo-session")}
+        token = signing.dumps([str(account.uuid), account.session_version], salt="tracker-session")
+        return {"access_token": token}
     if action == "confirm":
         if not account or account.confirmed or not account.confirmation:
             raise APIError("The code is invalid or expired. Request a new code.")
         try:
-            code = signing.loads(account.confirmation, salt="tracker-demo-code", max_age=600)
+            code = signing.loads(account.confirmation, salt="tracker-confirmation", max_age=600)
         except signing.BadSignature:
+            raise APIError("The code is invalid or expired. Request a new code.") from None
+        submitted = str(data.get("code", ""))
+        if not submitted.isascii() or not secrets.compare_digest(code, submitted):
             raise APIError("The code is invalid or expired. Request a new code.")
-        if not secrets.compare_digest(code, str(data.get("code", ""))):
-            raise APIError("The code is invalid or expired. Request a new code.")
-        account.confirmed = True
-        account.confirmation = ""
-        account.save(update_fields=["confirmed", "confirmation"])
+        DemoAccount.objects.filter(pk=account.pk, confirmation=account.confirmation).update(
+            confirmed=True, confirmation="")
         return {"message": "Email confirmed. You can now sign in."}
-    result = {"message": "If confirmation is needed, check your inbox for a code."}
-    if account and not account.confirmed:
-        code = f"{secrets.randbelow(1000000):06}"
-        account.confirmation = signing.dumps(code, salt="tracker-demo-code")
-        account.save(update_fields=["confirmation"])
-        result["demo_code"] = code
-    return result
-
-
-def authenticate(action, data):
-    email, password = credentials(data, action in ("signup", "login"))
-    if settings.DEMO:
-        return demo_auth(action, email, password, data)
-    if action == "login":
-        session = provider("token?grant_type=password", {"email": email, "password": password})
-        return {"access_token": session["access_token"]}
-    if action == "confirm":
-        code = str(data.get("code", ""))
-        if not 6 <= len(code) <= 10 or not code.isascii() or not code.isdigit():
-            raise APIError("Enter the code from your confirmation email.")
-        provider("verify", {"email": email, "token": code, "type": "email"})
-        return {"message": "Email confirmed. You can now sign in."}
-    if action == "signup":
-        provider("signup", {"email": email, "password": password})
+    if action == "forgot":
+        result = {"message": "If that account exists, a reset link will be sent."}
     else:
-        provider("resend", {"email": email, "type": "signup"})
-    return {"message": "If confirmation is needed, check your inbox for a code."}
+        result = {"message": "If confirmation is needed, check your inbox for a code."}
+    if not account or account.confirmed != (action == "forgot"):
+        return result
+    current = now()
+    reserved = DemoAccount.objects.filter(pk=account.pk)
+    if not settings.DEMO:
+        reserved = reserved.filter(Q(mail_at__isnull=True) | Q(mail_at__lt=current - timedelta(minutes=1)))
+    if not reserved.update(mail_at=current):
+        return result
+    if action == "forgot":
+        token = secrets.token_urlsafe(32)
+        DemoAccount.objects.filter(pk=account.pk).update(
+            reset_digest=sha256(token.encode()).hexdigest(), reset_expires=current + timedelta(minutes=30))
+        link = settings.TRACKER_ORIGIN.rstrip("/") + "/reset-password#token=" + token
+        send_notice(email, "Reset your tracker password", "Use this link within 30 minutes: " + link)
+        if settings.DEMO:
+            result["demo_reset_path"] = "/reset-password#token=" + token
+    else:
+        code = f"{secrets.randbelow(1000000):06}"
+        DemoAccount.objects.filter(pk=account.pk).update(
+            confirmation=signing.dumps(code, salt="tracker-confirmation"))
+        send_notice(email, "Confirm your tracker account", "Your confirmation code is " + code)
+        if settings.DEMO:
+            result["demo_code"] = code
+    return result

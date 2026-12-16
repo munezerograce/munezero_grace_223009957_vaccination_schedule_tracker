@@ -61,6 +61,13 @@ th,td{text-align:left;padding:.55rem;border-bottom:1px solid var(--line)}
 .queue-stages{grid-template-columns:repeat(auto-fit,minmax(115px,1fr));margin:.9rem 0}
 .queue-stage{justify-content:space-between;gap:.2rem}
 .queue-stage[aria-pressed="true"]{background:#e2f4ee;border-width:2px}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.35rem;margin-top:1rem}
+.weekday{text-align:center;color:#203953}
+.calendar-day{min-width:0;min-height:5.25rem;border:1px solid #dbe6f4;border-radius:.5rem;padding:.4rem;background:#f4f8fd}
+.calendar-day time{display:block;font-weight:700;color:#203953}
+.calendar-day button{display:block;width:100%;margin-top:.25rem;font-size:.76rem;text-align:left;overflow-wrap:anywhere}
+.badge.due,.badge.rescheduled{background:#fff1cf;color:#744300}
+@media(max-width:600px){.calendar-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.calendar-grid .weekday,.calendar-filler{display:none}}
 @media(max-width:600px){.bar{align-items:flex-start;flex-direction:column;gap:.6rem}.hero{grid-template-columns:1fr}.hero-art{display:none}.workspace{padding-top:1rem}}
 @media print{
   header,footer,.demo,.dashboard-title,.dashboard-nav,.no-print,button,.feedback,.skip{display:none!important}

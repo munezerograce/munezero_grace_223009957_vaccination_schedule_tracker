@@ -8,7 +8,7 @@ from tracker.models import Child, Worker
 
 
 class Command(BaseCommand):
-    help = "Trusted operator access: grant, assign or unassign a verified Supabase user."
+    help = "Trusted operator access: grant, assign or unassign a confirmed tracker user."
 
     def add_arguments(self, parser):
         parser.add_argument("action", choices=("grant", "assign", "unassign"))

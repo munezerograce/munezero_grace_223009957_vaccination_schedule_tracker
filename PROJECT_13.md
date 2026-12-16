@@ -1,4 +1,6 @@
-# Project 13 requirement checklist
+# Original Project 13 requirement checklist
+
+The latest assignment brief supersedes the original technology choices below. The delivered app uses HTML, CSS, and JavaScript on Vercel, Django on Render, MongoDB Atlas through PyMongo, and tracker-managed email/password accounts. See README.md for the current setup.
 
 Source: **110 Client-Server Project Topics Implementation Tasks.xlsx**, Topics sheet, row 14. The companion assignment lists the project under MUNEZERO Grace, registration 223009957.
 

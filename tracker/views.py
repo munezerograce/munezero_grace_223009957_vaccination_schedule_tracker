@@ -8,9 +8,9 @@ from django.db.models import Count, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.utils.timezone import is_naive, localdate, make_aware, now
 
-from .auth import APIError, authenticate, viewer
-from .database import public_id, transaction
-from .models import Appointment, Child, Correction, Dose, Schedule, Vaccine
+from .auth import APIError, authenticate, send_notice, viewer
+from .database import RecordId, public_id, transaction
+from .models import Appointment, Child, Correction, DemoAccount, Dose, Schedule, Vaccine, Worker
 
 
 class BrowserHeaders:
@@ -39,7 +39,7 @@ def endpoint(methods, protected=True):
                     if request.headers.get("Sec-Fetch-Site") == "cross-site":
                         raise APIError("Cross-site requests are blocked.", 403)
                     origin = request.headers.get("Origin")
-                    local = settings.DEMO and origin in ("http://127.0.0.1:8000", "http://localhost:8000")
+                    local = settings.DEMO and origin == request.build_absolute_uri("/").rstrip("/")
                     if origin and origin != settings.TRACKER_ORIGIN and not local:
                         raise APIError("Unrecognized browser origin.", 403)
                     if request.body and request.content_type != "application/json":
@@ -114,7 +114,7 @@ def dose_status(dose, today):
         return "completed"
     if dose.due_date < today:
         return "overdue"
-    return "due" if dose.due_date == today else "upcoming"
+    return "due" if dose.due_date <= today + timedelta(days=7) else "upcoming"
 
 
 def doses_for(child):
@@ -135,7 +135,10 @@ def dose_json(dose, today, history=False):
 
 
 def appointment_json(row):
-    return {"id": public_id(row.pk), "starts_at": row.starts_at, "status": row.status, "worker": row.worker.label}
+    status = "rescheduled" if row.rescheduled and row.status == "scheduled" else row.status
+    return {"id": public_id(row.pk), "starts_at": row.starts_at, "status": status, "worker": row.worker.label,
+            "clinic": row.clinic, "vaccine": row.dose.schedule.vaccine.name if row.dose else None,
+            "number": row.dose.schedule.number if row.dose else None}
 
 
 def add_schedules(child):
@@ -156,16 +159,71 @@ def config(request):
 
 @endpoint("POST", False)
 def auth(request, action):
-    if action not in ("signup", "login", "confirm", "resend"):
+    if action not in ("signup", "login", "confirm", "resend", "forgot", "reset"):
         raise APIError("Account action not found.", 404)
     return JsonResponse(authenticate(action, request.data))
 
 
-@endpoint("GET")
+@endpoint("GET PATCH")
 def me(request):
     worker = request.worker
-    return JsonResponse({"id": str(request.uid), "role": "health worker" if worker else "patient or guardian",
-                         "worker": bool(worker), "catalog_admin": bool(worker and worker.manage_catalog)})
+    account = request.account
+    if request.method == "PATCH":
+        if request.data.get("request_provider") is True:
+            account.provider_requested = True
+            account.save(update_fields=["provider_requested"])
+        elif type(request.data.get("email_reminders")) is bool:
+            account.email_reminders = request.data["email_reminders"]
+            account.save(update_fields=["email_reminders"])
+        else:
+            raise APIError("Choose an account setting.")
+    return JsonResponse({"id": str(request.uid),
+                         "role": "administrator" if account.administrator else "health worker" if worker else "patient or guardian",
+                         "worker": bool(worker), "administrator": account.administrator,
+                         "provider_requested": account.provider_requested, "email_reminders": account.email_reminders,
+                         "catalog_admin": bool(worker and worker.manage_catalog)})
+
+
+@endpoint("GET PATCH")
+def provider_access(request):
+    permission(request.account.administrator)
+    if request.method == "PATCH":
+        try:
+            uid = UUID(request.data.get("user_id", ""))
+        except (ValueError, TypeError, AttributeError):
+            raise APIError("Enter a valid account ID.") from None
+        account = record(DemoAccount.objects.filter(uuid=uid, confirmed=True, provider_requested=True),
+                         "Provider request not found.")
+        action = request.data.get("action")
+        if action == "approve":
+            label = text(request.data, "label", "provider name", 100)
+            Worker.objects.update_or_create(user_id=uid, defaults={"label": label, "active": True,
+                                             "manage_catalog": request.data.get("catalog") is True})
+        elif action == "revoke":
+            Worker.objects.filter(pk=uid).update(active=False)
+        elif action in ("assign", "unassign"):
+            worker = record(Worker.objects.filter(pk=uid, active=True), "Approved provider not found.")
+            child_id = record_id(request.data.get("profile_id", ""))
+            child = record(Child.objects.filter(pk=child_id), "Profile not found.")
+            if action == "assign":
+                child.workers.add(worker)
+            else:
+                child.workers.remove(worker)
+        else:
+            raise APIError("Choose a valid access action.")
+    accounts = list(DemoAccount.objects.filter(confirmed=True, provider_requested=True).order_by("email"))
+    approved = Worker.objects.filter(pk__in=[account.uuid for account in accounts], active=True)
+    workers = {worker.pk: worker for worker in approved}
+    return JsonResponse({"items": [{"id": str(account.uuid), "email": account.email,
+                         "approved": account.uuid in workers} for account in accounts]})
+
+
+def record_id(value):
+    import re
+
+    if not re.fullmatch(RecordId.regex, str(value)):
+        raise APIError("Enter a valid record ID.")
+    return RecordId().to_python(str(value))
 
 
 @endpoint("GET POST")
@@ -178,8 +236,8 @@ def profiles(request):
         if selected:
             active = Q(doses__schedule__active=True, doses__given_date__isnull=True)
             conditions = {"overdue": active & Q(doses__due_date__lt=today),
-                          "due": active & Q(doses__due_date=today),
-                          "upcoming": active & Q(doses__due_date__gt=today),
+                          "due": active & Q(doses__due_date__range=(today, today + timedelta(days=7))),
+                          "upcoming": active & Q(doses__due_date__gt=today + timedelta(days=7)),
                           "completed": Q(doses__given_date__isnull=False)}
             if selected not in conditions:
                 raise APIError("Choose a valid dose status.")
@@ -290,7 +348,14 @@ def appointment_time(data):
 def appointments(request, child_id):
     permission(request.worker)
     child = patient(request, child_id)
-    row = Appointment.objects.create(child=child, worker=request.worker, starts_at=appointment_time(request.data))
+    dose_id = request.data.get("dose_id")
+    dose = record(doses_for(child).filter(pk=record_id(dose_id), given_date__isnull=True),
+                  "Pending dose not found.") if dose_id else None
+    clinic = request.data.get("clinic", "")
+    if not isinstance(clinic, str) or len(clinic) > 120:
+        raise APIError("Enter a valid clinic name.")
+    row = Appointment.objects.create(child=child, worker=request.worker, starts_at=appointment_time(request.data),
+                                     dose=dose, clinic=clinic.strip())
     return JsonResponse(appointment_json(row), status=201)
 
 
@@ -305,6 +370,8 @@ def change_appointment(request, child_id, appointment_id):
         action = request.data.get("action")
         if action == "reschedule":
             row.starts_at = appointment_time(request.data)
+            row.rescheduled = True
+            row.reminder_sent = False
         elif action == "attended":
             if row.starts_at > now():
                 raise APIError("The appointment has not started.")
@@ -313,8 +380,27 @@ def change_appointment(request, child_id, appointment_id):
             row.status = Appointment.Status.CANCELLED
         else:
             raise APIError("Choose a valid appointment action.")
-        row.save(update_fields=["starts_at", "status"])
+        row.save(update_fields=["starts_at", "status", "rescheduled", "reminder_sent"])
     return JsonResponse(appointment_json(row))
+
+
+@endpoint("POST")
+def remind(request, child_id, appointment_id):
+    permission(request.worker)
+    child = patient(request, child_id)
+    visits = child.appointments.filter(pk=appointment_id, status=Appointment.Status.SCHEDULED, starts_at__gt=now())
+    visit = record(visits, "Upcoming appointment not found.")
+    account = record(DemoAccount.objects.filter(uuid=child.guardian_id, email_reminders=True, confirmed=True),
+                     "The guardian has not enabled email reminders.")
+    if not visits.filter(reminder_sent=False).update(reminder_sent=True):
+        raise APIError("A reminder was already sent.")
+    try:
+        send_notice(account.email, "Vaccination Tracker reminder",
+                    "You have an upcoming appointment. Sign in to view the details: " + settings.TRACKER_ORIGIN)
+    except APIError:
+        visits.filter(pk=visit.pk).update(reminder_sent=False)
+        raise
+    return JsonResponse({"message": "Reminder sent."})
 
 
 @endpoint("GET")
@@ -322,19 +408,37 @@ def queue(request):
     today = localdate()
     filters = {
         "overdue": Q(given_date__isnull=True, due_date__lt=today),
-        "due": Q(given_date__isnull=True, due_date=today),
-        "upcoming": Q(given_date__isnull=True, due_date__gt=today),
+        "due": Q(given_date__isnull=True, due_date__range=(today, today + timedelta(days=7))),
+        "upcoming": Q(given_date__isnull=True, due_date__gt=today + timedelta(days=7)),
         "completed": Q(given_date__isnull=False),
     }
     status = request.GET.get("status", "")
-    if status and status not in filters:
+    if status and status not in filters and status != "rescheduled":
         raise APIError("Choose a valid dose status.")
     page = integer({"page": request.GET.get("page", "1")}, "page", 1, 100000)
     needle = request.GET.get("q", "").strip()[:100]
     records = Dose.objects.filter(child__in=scoped(request)).filter(
         Q(schedule__active=True) | Q(given_date__isnull=False))
+    visits = Appointment.objects.filter(child__in=scoped(request), status=Appointment.Status.SCHEDULED)
+    if request.GET.get("upcoming") == "1":
+        visits = visits.filter(starts_at__gte=now())
+    if request.GET.get("profile"):
+        profile = patient(request, record_id(request.GET["profile"]))
+        records = records.filter(child=profile)
+        visits = visits.filter(child=profile)
+    for parameter, operator in (("from", "gte"), ("to", "lte")):
+        if request.GET.get(parameter):
+            boundary = calendar_date(request.GET, parameter)
+            if boundary == date.max:
+                raise APIError("Choose an earlier calendar date.")
+            records = records.filter(**{"due_date__" + operator: boundary})
+            visit_date = make_aware(datetime.combine(boundary + timedelta(days=operator == "lte"), datetime.min.time()))
+            visits = visits.filter(**{"starts_at__" + ("lt" if operator == "lte" else "gte"): visit_date})
     counts = records.aggregate(**{key: Count("pk", filter=value) for key, value in filters.items()})
-    if status:
+    if status == "rescheduled":
+        records = records.none()
+        visits = visits.filter(rescheduled=True)
+    elif status:
         records = records.filter(filters[status])
     if needle:
         records = records.filter(Q(child__name__icontains=needle) | Q(schedule__vaccine__name__icontains=needle))
@@ -342,6 +446,9 @@ def queue(request):
     rows = list(records.select_related("child", "schedule__vaccine", "worker")
                 .order_by("-due_date" if status == "completed" else "due_date", "pk")[start:start + 16])
     return JsonResponse({"counts": counts, "next": page + 1 if len(rows) > 15 else None,
+                         "appointments": [{**appointment_json(visit), "profile_id": public_id(visit.child_id),
+                                           "profile_name": visit.child.name}
+                                          for visit in visits.select_related("child", "worker").order_by("starts_at")[:100]],
                          "items": [{**dose_json(dose, today), "profile_id": public_id(dose.child_id),
                                     "profile_name": dose.child.name} for dose in rows[:15]]})
 
@@ -365,7 +472,9 @@ def catalog(request):
         offset = integer(request.data, "offset_days", 0, 36500)
         with transaction.atomic():
             vaccine, _ = Vaccine.objects.get_or_create(name=label)
-            schedule, created = Schedule.objects.get_or_create(vaccine=vaccine, number=number, defaults={"offset_days": offset})
+            source, version = schedule_provenance(request.data)
+            schedule, created = Schedule.objects.get_or_create(vaccine=vaccine, number=number,
+                defaults={"offset_days": offset, "source": source, "version": version})
             if not created:
                 raise APIError("This vaccine and dose number already exist.")
             for child in Child.objects.only("id", "birth_date").iterator():
@@ -375,7 +484,18 @@ def catalog(request):
 
 
 def schedule_json(row):
-    return {"id": public_id(row.pk), "name": row.vaccine.name, "number": row.number, "offset_days": row.offset_days, "active": row.active}
+    return {"id": public_id(row.pk), "name": row.vaccine.name, "number": row.number, "offset_days": row.offset_days,
+            "active": row.active, "source": row.source, "version": row.version}
+
+
+def schedule_provenance(data):
+    source, version = data.get("source", ""), data.get("version", "")
+    if not isinstance(source, str) or not isinstance(version, str):
+        raise APIError("Enter a valid schedule source and version.")
+    source, version = source.strip(), version.strip()
+    if bool(source) != bool(version) or len(source) > 250 or len(version) > 80:
+        raise APIError("Provide both the source and version for an imported schedule.")
+    return source, version
 
 
 @endpoint("PATCH")
@@ -388,7 +508,9 @@ def edit_schedule(request, schedule_id):
     with transaction.atomic():
         row = record(Schedule.objects.filter(pk=schedule_id), "Schedule not found.")
         row.active, row.offset_days = active, offset
-        row.save(update_fields=["active", "offset_days"])
+        if "source" in request.data or "version" in request.data:
+            row.source, row.version = schedule_provenance(request.data)
+        row.save(update_fields=["active", "offset_days", "source", "version"])
         if active:
             for child in Child.objects.only("id", "birth_date").iterator():
                 ensure_dose(child, row)
@@ -400,24 +522,10 @@ def edit_schedule(request, schedule_id):
 
 
 def shell(request):
-    base = settings.BASE_DIR
-    route = request.path.strip("/")
-    exported = base / "frontend" / "out" / (f"{route}.html" if route else "index.html")
-    if not settings.DEMO and not exported.is_file():
-        raise Http404("Frontend build missing.")
-    source = exported if exported.is_file() else base / "web" / "index.html"
-    return FileResponse(source.open("rb"), content_type="text/html; charset=utf-8")
+    return FileResponse((settings.BASE_DIR / "web" / "index.html").open("rb"), content_type="text/html; charset=utf-8")
 
 
 def asset(request, filename):
-    if filename not in ("tracker.js", "tracker.css"):
+    if filename not in ("tracker.js", "tracker.css", "favicon.svg"):
         raise Http404
     return FileResponse((settings.BASE_DIR / "web" / filename).open("rb"))
-
-
-def next_asset(request, filename):
-    root = (settings.BASE_DIR / "frontend" / "out" / "_next" / "static").resolve()
-    target = (root / filename).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
-        raise Http404
-    return FileResponse(target.open("rb"))

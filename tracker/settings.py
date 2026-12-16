@@ -17,7 +17,7 @@ else:
     DATABASES = {"default": {
         "ENGINE": "django_mongodb_backend",
         "HOST": os.environ["MONGODB_URI"],
-        "NAME": os.environ.get("MONGODB_DATABASE", "vaccination_tracker"),
+        "NAME": os.environ.get("MONGODB_DATABASE", "vaccination_schedule_tracker"),
     }}
     MIGRATION_MODULES = {"tracker": "tracker.mongo_migrations"}
 INSTALLED_APPS = ["tracker"]
@@ -28,9 +28,15 @@ TIME_ZONE = "Africa/Kigali"
 DEFAULT_AUTO_FIELD = (
     "django.db.models.BigAutoField" if DEMO else "django_mongodb_backend.fields.ObjectIdAutoField"
 )
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SUPABASE_KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
 TRACKER_ORIGIN = os.environ.get("TRACKER_ORIGIN") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8000"
+EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend" if DEMO else "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = os.environ.get("SMTP_HOST", "")
+EMAIL_PORT = int(os.environ.get("SMTP_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("SMTP_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("SMTP_USE_TLS", "1") == "1"
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.environ.get("SMTP_FROM", "tracker@demo.example")
 if not DEMO:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
