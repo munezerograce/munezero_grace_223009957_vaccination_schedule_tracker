@@ -37,7 +37,7 @@ Authorized staff enter dose schedules in the Vaccine catalog. When using a publi
 
 ## Deploy
 
-1. Create an empty GitHub repository named `munezero_grace_223009957_vaccination_schedule_tracker`. Push this project on `main`. The project root contains `render.yaml`.
+1. Use the `main` branch of [Grace’s GitHub repository](https://github.com/munezerograce/munezero_grace_223009957_vaccination_schedule_tracker). The project root contains `render.yaml`.
 2. In Render, create a Blueprint from that repository. The Docker image starts by running Django migrations. Enter `MONGODB_URI`, `TRACKER_ORIGIN` (the exact HTTPS Vercel origin without a final slash), `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`. Render generates `DJANGO_SECRET_KEY`. Set `SMTP_PORT` and `SMTP_USE_TLS` if your SMTP provider uses settings different from the example. Leave `TRACKER_DEMO` unset.
 3. In Vercel, import the same repository as an **Other** project with Root Directory `web`. The files in that directory are plain HTML, CSS and JavaScript. Set `RENDER_BACKEND_URL` to the HTTPS Render service origin. The function under `web/api` forwards browser requests to Render, including the authorization header. If the final Vercel URL differs from the original choice, update `TRACKER_ORIGIN` on Render to match it.
 4. Verify `/api/config` on the Render and Vercel URLs returns `{"demo":false}`. Then sign up using an email address you control, confirm it, sign in, and test a password reset. Run `python manage.py grant_admin YOUR_CONFIRMED_EMAIL` from a trusted environment with access to the same Atlas database. Approve a test provider, assign a fictional profile, schedule and reschedule a visit, and record a dose. Reload the app and confirm the record persists. Verify a second patient cannot access the first patient's records.
@@ -45,7 +45,7 @@ Authorized staff enter dose schedules in the Vaccine catalog. When using a publi
 From an initialized local Git workspace, run:
 
 ```powershell
-git remote add origin https://github.com/YOUR-USERNAME/munezero_grace_223009957_vaccination_schedule_tracker.git
+git remote add origin https://github.com/munezerograce/munezero_grace_223009957_vaccination_schedule_tracker.git
 git push -u origin main
 ```
 
