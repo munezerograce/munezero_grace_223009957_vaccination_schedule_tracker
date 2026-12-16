@@ -2,7 +2,12 @@ from django.db import models
 
 
 class DemoAccount(models.Model):
+    class AccountType(models.TextChoices):
+        PATIENT = "patient", "Patient"
+        GUARDIAN = "guardian", "Guardian"
+
     email = models.EmailField(unique=True)
+    account_type = models.CharField(max_length=8, choices=AccountType.choices, default="", blank=True)
     uuid = models.UUIDField(unique=True)
     password = models.CharField(max_length=128)
     confirmed = models.BooleanField(default=False)

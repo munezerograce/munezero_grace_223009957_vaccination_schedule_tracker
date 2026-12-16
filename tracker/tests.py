@@ -35,7 +35,10 @@ class TrackerTests(TestCase):
         return self.child.doses.filter(given_date__isnull=True).order_by("pk").first()
 
     def test_signup_confirmation_resend_and_login(self):
-        payload = {"email": "new@demo.example", "password": "ValidExample13!", "role": "worker"}
+        payload = {"email": "new@demo.example", "password": "ValidExample13!",
+                   "role": "worker", "account_type": "guardian"}
+        invalid_type = self.write("/api/auth/signup", {**payload, "account_type": "administrator"})
+        self.assertEqual(invalid_type.status_code, 400)
         signup = self.write("/api/auth/signup", payload)
         self.assertEqual(signup.status_code, 200)
         self.assertEqual(self.write("/api/auth/login", payload).status_code, 400)
@@ -46,7 +49,10 @@ class TrackerTests(TestCase):
         self.assertEqual(result.status_code, 200)
         login = self.write("/api/auth/login", payload)
         self.client.defaults["HTTP_AUTHORIZATION"] = "Bearer " + login.json()["access_token"]
-        self.assertFalse(self.client.get("/api/me").json()["worker"])
+        account = self.client.get("/api/me").json()
+        self.assertFalse(account["worker"])
+        self.assertFalse(account["administrator"])
+        self.assertEqual(account["account_type"], "guardian")
         self.assertEqual(self.client.get("/api/profiles").json()["items"], [])
 
     def test_guardian_isolated_from_other_profiles_and_worker_actions(self):

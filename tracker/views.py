@@ -178,6 +178,7 @@ def me(request):
         else:
             raise APIError("Choose an account setting.")
     return JsonResponse({"id": str(request.uid),
+                         "account_type": account.account_type,
                          "role": "administrator" if account.administrator else "health worker" if worker else "patient or guardian",
                          "worker": bool(worker), "administrator": account.administrator,
                          "provider_requested": account.provider_requested, "email_reminders": account.email_reminders,

@@ -138,7 +138,8 @@
   function account(register, email = "") {
     const section = panel(heading(register ? "Create an account" : "Sign in", 1),
       paragraph(register ? "Create a patient or guardian account." : "Access your dashboard."),
-      form([field("Email address", "email", "email", email, { autocomplete: "email" }),
+      form([register ? select("Account type", "account_type", [["patient", "Patient"], ["guardian", "Guardian"]], "patient") : null,
+        field("Email address", "email", "email", email, { autocomplete: "email" }),
         field("Password", "password", "password", "", { minlength: 8, maxlength: 72, autocomplete: register ? "new-password" : "current-password" })],
       async (data) => {
         const result = await api("auth/" + (register ? "signup" : "login"), "POST", data);
@@ -186,7 +187,8 @@
   }
   function dashboard(content) {
     display(node("div", {}, node("div", { className: "dashboard-title" },
-      heading(state.user.administrator ? "Administrator dashboard" : state.user.worker ? "Provider dashboard" : "Patient and guardian dashboard", 1),
+      heading(state.user.administrator ? "Administrator dashboard" : state.user.worker ? "Provider dashboard" :
+        { patient: "Patient dashboard", guardian: "Guardian dashboard" }[state.user.account_type] || "Patient and guardian dashboard", 1),
       state.user.worker ? null : node("details", {}, node("summary", {}, "My account ID"),
         paragraph("Share this ID with your health worker when they register a profile."), node("code", {}, state.user.id))),
     navigation(), content));

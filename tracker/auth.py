@@ -88,8 +88,12 @@ def authenticate(action, data):
         return password_reset(data)
     email, password = credentials(data, action in ("signup", "login"))
     if action == "signup":
+        account_type = data.get("account_type", "")
+        if account_type not in ("", *DemoAccount.AccountType.values):
+            raise APIError("Choose Patient or Guardian.")
         account, _ = DemoAccount.objects.get_or_create(
-            email=email, defaults={"uuid": uuid4(), "password": make_password(password)})
+            email=email, defaults={"uuid": uuid4(), "password": make_password(password),
+                                   "account_type": account_type})
     else:
         account = DemoAccount.objects.filter(email=email).first()
     if action == "login":
