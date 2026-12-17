@@ -181,6 +181,7 @@
       button("Vaccination queue", () => run(queue), true),
       button("Add profile", () => profileForm()),
       button("Account settings", () => accountSettings(), true),
+      state.user.account_type === "guardian" ? button("Guardian invitations", () => run(guardianInvitations), true) : null,
       state.user.administrator ? button("Provider access", () => run(providers), true) : null,
       ...(state.user.worker ? [button("Overdue by sector", () => run(analytics), true),
         button("Vaccine catalog", () => run(catalog), true)] : []));
@@ -190,7 +191,9 @@
       heading(state.user.administrator ? "Administrator dashboard" : state.user.worker ? "Provider dashboard" :
         { patient: "Patient dashboard", guardian: "Guardian dashboard" }[state.user.account_type] || "Patient and guardian dashboard", 1),
       state.user.worker ? null : node("details", {}, node("summary", {}, "My account ID"),
-        paragraph("Share this ID with your health worker when they register a profile."), node("code", {}, state.user.id))),
+        paragraph(state.user.account_type === "guardian"
+          ? "Give this ID to a patient so they can invite you to review their record."
+          : "Share this ID with your health worker when they register a profile."), node("code", {}, state.user.id))),
     navigation(), content));
   }
   function accountSettings() {
@@ -368,6 +371,38 @@
         note("Appointment saved.");
       }, "Save appointment")));
   }
+  async function changeGuardianShare(shareId, action, refresh) {
+    await api("guardian-shares", "PATCH", { share_id: shareId, action });
+    await refresh();
+    note("Guardian access updated.");
+  }
+  async function guardianInvitations() {
+    const { items } = await api("guardian-shares");
+    dashboard(panel(heading("Guardian invitations"),
+      paragraph("Give your account ID to the patient. Accepted invitations let you review their records."),
+      items.length ? items.map((item) => panel(heading(item.name, 3),
+        item.accepted ? button("View patient record", () => run(() => details(item.profile_id)), true)
+          : group(button("Accept invitation", () => run(() => changeGuardianShare(item.id, "accept", guardianInvitations))),
+            button("Decline", () => run(() => changeGuardianShare(item.id, "decline", guardianInvitations)), true))))
+        : paragraph("No guardian invitations yet.")));
+  }
+  async function manageGuardianAccess(profile) {
+    const path = "profiles/" + profile.id + "/guardian-shares";
+    const { items } = await api(path);
+    dashboard(panel(heading("Guardian access for " + profile.name),
+      paragraph("Ask the guardian for the account ID shown on their dashboard. They can review this record after accepting."),
+      form([field("Guardian account ID", "guardian_id", "text", "", { maxlength: 36 })],
+        async (data) => {
+          const result = await api(path, "POST", data);
+          await manageGuardianAccess(profile);
+          note(result.message);
+        }, "Invite guardian"),
+      items.map((item) => panel(node("code", {}, item.guardian_id),
+        paragraph(item.accepted ? "Read-only access" : "Awaiting acceptance"),
+        button(item.accepted ? "Revoke access" : "Cancel invitation",
+          () => run(() => changeGuardianShare(item.id, "revoke", () => manageGuardianAccess(profile))), true))),
+      button("Back to profile", () => run(() => details(profile.id)), true)));
+  }
   async function details(id) {
     const { profile, doses, appointments } = await api("profiles/" + id);
     async function change(appointment, action) {
@@ -377,7 +412,10 @@
     }
     const header = panel(heading(profile.name), paragraph("Profile ID " + profile.id),
       paragraph("Birth date " + profile.birth_date + " · " + profile.sector),
-      group(button("Edit profile", () => profileForm(profile), true), button("Print vaccination record", () => window.print(), true)));
+      group(state.user.worker || profile.guardian_id === state.user.id ? button("Edit profile", () => profileForm(profile), true) : null,
+        !state.user.worker && !state.user.administrator && profile.guardian_id === state.user.id
+          ? button("Manage guardian access", () => run(() => manageGuardianAccess(profile)), true) : null,
+        button("Print vaccination record", () => window.print(), true)));
     const rows = doses.length ? node("ol", { className: "timeline" }, doses.map((dose) =>
       node("li", {}, node("div", {}, node("strong", {}, dose.vaccine + " · Dose " + dose.number), badge(dose.status),
         paragraph("Due " + dose.due_date), dose.given_date ? paragraph("Administered " + dose.given_date + " · " + dose.worker) : null,

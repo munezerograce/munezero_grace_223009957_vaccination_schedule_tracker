@@ -39,6 +39,15 @@ class Child(models.Model):
         db_table = "children"
 
 
+class GuardianShare(models.Model):
+    child = models.ForeignKey(Child, on_delete=models.CASCADE)
+    guardian_id = models.UUIDField(db_index=True)
+    accepted = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["child", "guardian_id"], name="unique_guardian_share")]
+
+
 class Vaccine(models.Model):
     name = models.CharField(max_length=100, unique=True)
 

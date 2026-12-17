@@ -1,10 +1,12 @@
 from datetime import date, timedelta
+from uuid import uuid4
 
+from django.core import signing
 from django.test import TestCase, override_settings
 from django.utils.timezone import localdate, now
 
 from .auth import DEMO_GUARDIAN, DEMO_WORKER
-from .models import Appointment, Child, Correction, Dose, Schedule, Vaccine
+from .models import Appointment, Child, Correction, DemoAccount, Dose, Schedule, Vaccine
 
 
 @override_settings(DEMO=True)
@@ -63,6 +65,33 @@ class TrackerTests(TestCase):
         self.assertEqual(self.write(self.detail() + "/appointments", {}).status_code, 403)
         self.assertEqual(self.write(self.detail() + f"/doses/{self.pending_dose().pk}", {}, "patch").status_code, 403)
         self.assertEqual(self.client.get("/api/catalog").status_code, 403)
+
+    def test_guardian_can_accept_read_only_access_and_owner_can_revoke_it(self):
+        self.login("guardian")
+        owner_auth = self.client.defaults["HTTP_AUTHORIZATION"]
+        guardian = DemoAccount.objects.create(email="share@demo.example", uuid=uuid4(),
+                                              account_type="guardian", confirmed=True)
+        invite = self.detail() + "/guardian-shares"
+        self.assertEqual(self.write(invite, {"guardian_id": str(guardian.uuid)}).status_code, 201)
+        self.assertEqual(self.write(invite, {"guardian_id": str(guardian.uuid)}).status_code, 409)
+        share = self.client.get(invite).json()["items"][0]["id"]
+        self.assertEqual(self.write("/api/guardian-shares", {"share_id": share, "action": "accept"}, "patch").status_code, 403)
+
+        token = signing.dumps([str(guardian.uuid), guardian.session_version], salt="tracker-session")
+        self.client.defaults["HTTP_AUTHORIZATION"] = "Bearer " + token
+        self.assertEqual(self.client.get(self.detail()).status_code, 404)
+        self.assertEqual(self.client.get("/api/guardian-shares").json()["items"][0]["id"], share)
+        self.assertEqual(self.write("/api/guardian-shares", {"share_id": share, "action": "accept"}, "patch").status_code, 200)
+        self.assertEqual(self.client.get(self.detail()).status_code, 200)
+        self.assertEqual([item["id"] for item in self.client.get("/api/profiles").json()["items"]], [self.child.pk])
+        self.assertEqual(self.write(self.detail(), {"name": "Changed"}, "patch").status_code, 403)
+        self.assertEqual(self.write(invite, {"guardian_id": str(uuid4())}).status_code, 404)
+        self.assertEqual(self.write("/api/guardian-shares", {"share_id": share, "action": "revoke"}, "patch").status_code, 404)
+
+        self.client.defaults["HTTP_AUTHORIZATION"] = owner_auth
+        self.assertEqual(self.write("/api/guardian-shares", {"share_id": share, "action": "revoke"}, "patch").status_code, 200)
+        self.client.defaults["HTTP_AUTHORIZATION"] = "Bearer " + token
+        self.assertEqual(self.client.get(self.detail()).status_code, 404)
 
     def test_worker_isolated_from_unassigned_profiles(self):
         self.login("worker")

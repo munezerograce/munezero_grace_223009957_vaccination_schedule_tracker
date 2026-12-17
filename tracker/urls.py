@@ -14,6 +14,8 @@ urlpatterns = [
     path("api/profiles", views.profiles),
     path("api/queue", views.queue),
     path("api/profiles/<record_id:child_id>", views.detail),
+    path("api/guardian-shares", views.guardian_shares),
+    path("api/profiles/<record_id:child_id>/guardian-shares", views.guardian_shares),
     path("api/profiles/<record_id:child_id>/doses/<record_id:dose_id>", views.administer),
     path("api/profiles/<record_id:child_id>/appointments", views.appointments),
     path("api/profiles/<record_id:child_id>/appointments/<record_id:appointment_id>", views.change_appointment),

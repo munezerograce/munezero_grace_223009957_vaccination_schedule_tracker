@@ -4,13 +4,14 @@ from functools import wraps
 from uuid import UUID
 
 from django.conf import settings
+from django.db import IntegrityError
 from django.db.models import Count, Q
 from django.http import FileResponse, Http404, JsonResponse
 from django.utils.timezone import is_naive, localdate, make_aware, now
 
 from .auth import APIError, authenticate, send_notice, viewer
 from .database import RecordId, public_id, transaction
-from .models import Appointment, Child, Correction, DemoAccount, Dose, Schedule, Vaccine, Worker
+from .models import Appointment, Child, Correction, DemoAccount, Dose, GuardianShare, Schedule, Vaccine, Worker
 
 
 class BrowserHeaders:
@@ -97,7 +98,11 @@ def record(query, message):
 def scoped(request):
     if request.worker:
         return Child.objects.filter(workers=request.worker)
-    return Child.objects.filter(guardian_id=request.uid)
+    owned = Q(guardian_id=request.uid)
+    if request.account.account_type != DemoAccount.AccountType.GUARDIAN:
+        return Child.objects.filter(owned)
+    shared = GuardianShare.objects.filter(guardian_id=request.uid, accepted=True).values_list("child_id", flat=True)
+    return Child.objects.filter(owned | Q(pk__in=list(shared)))
 
 
 def patient(request, child_id):
@@ -107,6 +112,55 @@ def patient(request, child_id):
 def profile_json(child):
     return {"id": public_id(child.pk), "name": child.name, "birth_date": child.birth_date,
             "sector": child.sector, "guardian_id": str(child.guardian_id)}
+
+
+@endpoint("GET POST PATCH")
+def guardian_shares(request, child_id=None):
+    if request.method == "POST":
+        permission(not request.worker and not request.account.administrator)
+        child = record(Child.objects.filter(pk=child_id, guardian_id=request.uid), "Profile not found.")
+        try:
+            recipient = str(UUID(request.data.get("guardian_id", "")))
+        except (ValueError, AttributeError, TypeError):
+            raise APIError("Enter a valid guardian account ID.") from None
+        permission(recipient != str(request.uid), "Choose another guardian account.")
+        record(DemoAccount.objects.filter(uuid=recipient, confirmed=True, account_type=DemoAccount.AccountType.GUARDIAN),
+               "Confirmed guardian account not found.")
+        try:
+            with transaction.atomic():
+                GuardianShare.objects.create(child=child, guardian_id=recipient)
+        except IntegrityError:
+            raise APIError("This guardian already has an invitation or access.", 409) from None
+        return JsonResponse({"message": "Invitation sent to the guardian dashboard."}, status=201)
+
+    if request.method == "PATCH":
+        share_id = record_id(request.data.get("share_id"))
+        shares = GuardianShare.objects.filter(pk=share_id)
+        action = request.data.get("action")
+        if action in ("accept", "decline"):
+            permission(request.account.account_type == DemoAccount.AccountType.GUARDIAN)
+            incoming = shares.filter(guardian_id=request.uid, accepted=False)
+            changed = incoming.update(accepted=True) if action == "accept" else incoming.delete()[0]
+        elif action == "revoke":
+            owned = list(Child.objects.filter(guardian_id=request.uid).values_list("pk", flat=True))
+            changed = shares.filter(child_id__in=owned).delete()[0]
+        else:
+            raise APIError("Choose a valid sharing action.")
+        if not changed:
+            raise APIError("Invitation or access not found.", 404)
+        return JsonResponse({"message": "Guardian access updated."})
+
+    if child_id is not None:
+        child = record(Child.objects.filter(pk=child_id, guardian_id=request.uid), "Profile not found.")
+        rows = GuardianShare.objects.filter(child=child)
+    else:
+        permission(request.account.account_type == DemoAccount.AccountType.GUARDIAN)
+        rows = GuardianShare.objects.filter(guardian_id=request.uid)
+    return JsonResponse({"items": [
+        {"id": public_id(row.pk), "profile_id": public_id(row.child_id), "name": row.child.name,
+         "guardian_id": str(row.guardian_id), "accepted": row.accepted}
+        for row in rows.select_related("child").order_by("pk")
+    ]})
 
 
 def dose_status(dose, today):
@@ -279,6 +333,7 @@ def profiles(request):
 def detail(request, child_id):
     child = patient(request, child_id)
     if request.method == "PATCH":
+        permission(request.worker or str(child.guardian_id) == str(request.uid))
         modified = ["name", "sector"]
         with transaction.atomic():
             child = patient(request, child_id)
