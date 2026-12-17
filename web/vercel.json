@@ -3,6 +3,7 @@
   "buildCommand": null,
   "outputDirectory": ".",
   "rewrites": [
+    { "source": "/api/:path*", "destination": "https://munezero-grace-223009957-vaccination-api.onrender.com/api/:path*" },
     { "source": "/assets/tracker.js", "destination": "/tracker.js" },
     { "source": "/assets/tracker.css", "destination": "/tracker.css" },
     { "source": "/assets/favicon.svg", "destination": "/favicon.svg" },
