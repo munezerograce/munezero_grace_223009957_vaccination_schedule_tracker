@@ -1,7 +1,11 @@
+import json
+import logging
 import secrets
 from datetime import timedelta
 from hashlib import sha256
 from smtplib import SMTPException
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from django.conf import settings
@@ -10,10 +14,13 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.core.validators import validate_email
+from django.db import IntegrityError
 from django.db.models import F, Q
 from django.utils.timezone import now
 
 from .models import DemoAccount, Worker
+
+logger = logging.getLogger(__name__)
 
 DEMO_GUARDIAN = "00000000-0000-4000-8000-000000000013"
 DEMO_WORKER = "00000000-0000-4000-8000-000000000014"
@@ -27,8 +34,20 @@ class APIError(Exception):
 
 
 def send_notice(email, subject, message):
+    if not settings.DEMO and settings.BREVO_API_KEY and settings.BREVO_FROM_EMAIL:
+        payload = {"sender": {"email": settings.BREVO_FROM_EMAIL},
+                   "to": [{"email": email}], "subject": subject, "textContent": message}
+        request = Request("https://api.brevo.com/v3/smtp/email", data=json.dumps(payload).encode(),
+                          headers={"api-key": settings.BREVO_API_KEY, "Content-Type": "application/json"},
+                          method="POST")
+        try:
+            with urlopen(request, timeout=settings.EMAIL_TIMEOUT):
+                return
+        except (URLError, OSError) as exc:
+            logger.warning("Transactional email failed (%s).", type(exc).__name__)
+            raise APIError("Email delivery is unavailable. Try requesting a new code later.", 503) from None
     if not settings.DEMO and not settings.EMAIL_HOST:
-        raise APIError("Email delivery is unavailable.", 503)
+        raise APIError("Email delivery is unavailable. Try requesting a new code later.", 503)
     try:
         send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [email])
     except (OSError, SMTPException):
@@ -91,9 +110,15 @@ def authenticate(action, data):
         account_type = data.get("account_type", "")
         if account_type not in ("", *DemoAccount.AccountType.values):
             raise APIError("Choose Patient or Guardian.")
-        account, _ = DemoAccount.objects.get_or_create(
-            email=email, defaults={"uuid": uuid4(), "password": make_password(password),
-                                   "account_type": account_type})
+        account = DemoAccount.objects.filter(email=email).first()
+        if account is None:
+            try:
+                account = DemoAccount.objects.create(email=email, uuid=uuid4(),
+                                                     password=make_password(password), account_type=account_type)
+            except IntegrityError:
+                account = DemoAccount.objects.filter(email=email).first()
+                if account is None:
+                    raise
     else:
         account = DemoAccount.objects.filter(email=email).first()
     if action == "login":
