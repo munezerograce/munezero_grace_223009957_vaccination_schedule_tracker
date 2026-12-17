@@ -7,6 +7,12 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or ("fictional-local-demo-only"
 if not SECRET_KEY:
     raise RuntimeError("Set DJANGO_SECRET_KEY.")
 DEBUG = False
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"stderr": {"class": "logging.StreamHandler"}},
+    "loggers": {"django.request": {"handlers": ["stderr"], "level": "ERROR", "propagate": False}},
+}
 hosts = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 ALLOWED_HOSTS = [host.strip() for host in hosts if host.strip()]
 if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
